@@ -172,6 +172,7 @@ constexpr adapter_row adapters[] = {
     // the base LM is on the NPU only with its prefill kernel (else llama.cpp runs it on the CPU): see model_caps_of
     { "voxcpm2_base",   make_phase_dense,    nullptr,                   false, false, false, false },
     { "hymt",           make_hymt,           nullptr,                   true,  false, false, false },
+    { "deepseek_v4_1_flash", make_deepseek_v4_1_flash, nullptr,     true,  true,  false, true  },
 };
 
 const adapter_row & adapter_of(const manifest & m) {

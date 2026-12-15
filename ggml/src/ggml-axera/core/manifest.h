@@ -114,11 +114,20 @@ class axera_npu_batch {
     static void worker_main(impl * p);
 };
 
+struct multichip_desc {
+    int                      world     = 1;  // 1: single-chip AX_ENGINE; >1: multi-chip AXCL/NeuLink
+    int                      tp        = 1;
+    int                      ep        = 1;
+    std::string              comm_mode = "none";
+    std::vector<std::string> rank_dirs;      // optional rank_0..rank_{W-1} subdirectories
+};
+
 struct manifest {
     std::string dir, model;
     int64_t     context = 0;
     int         cores   = 0;
-    int         phases  = 4;  // prefill weight-bank groups (Qwen3: 4 by default, 2 for the 8B bank)
+    int         phases  = 4;
+    multichip_desc mc;  // multi-chip topology (world=1 for single-chip manifests)  // prefill weight-bank groups (Qwen3: 4 by default, 2 for the 8B bank)
     std::map<std::string, std::map<std::string, param_desc>> params;  // layer kind -> parameter -> description
     std::map<std::string, kernel_desc>                       kernels;  // role -> description
 

@@ -148,6 +148,10 @@ public:
     llama_dsv4_comp_state * get_hca_state() const;
     llama_dsv4_comp_state * get_lid_state() const;
 
+    uint32_t get_csa_ratio()   const { return csa_ratio; }
+    uint32_t get_hca_ratio()   const { return hca_ratio; }
+    bool     get_csa_overlap() const { return csa_overlap; }
+
     uint32_t get_n_rs_seq() const;
     const std::vector<uint32_t> & get_rs_idx() const;
     void reset_rs_idx_for_ubatches(const std::vector<llama_ubatch> & ubatches);
@@ -170,6 +174,10 @@ private:
     std::unique_ptr<llama_dsv4_comp_state> csa_state;
     std::unique_ptr<llama_dsv4_comp_state> hca_state;
     std::unique_ptr<llama_dsv4_comp_state> lid_state;
+
+    uint32_t csa_ratio   = 4;
+    uint32_t hca_ratio   = 128;
+    bool     csa_overlap = true;
 
     void clear_compressed(llama_seq_id seq_id, bool data);
 };
@@ -397,6 +405,7 @@ private:
     stream_copy_info sc_info_hca;
     stream_copy_info sc_info_lid;
 
+    bool csa_overlap = true;
     bool reserve_plans = false;
     mutable comp_plan reserve_plan_csa;
     mutable comp_plan reserve_plan_hca;

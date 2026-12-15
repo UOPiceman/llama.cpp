@@ -48,7 +48,7 @@ void llama_model_deepseek4::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_HYPER_CONNECTION_COUNT,               hparams.dsv4_hc_mult);
     ml.get_key(LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS, hparams.dsv4_hc_sinkhorn_iters);
     ml.get_key(LLM_KV_HYPER_CONNECTION_EPSILON,             hparams.dsv4_hc_eps);
-    ml.get_key(LLM_KV_HASH_LAYER_COUNT,                     hparams.dsv4_hash_layer_count);
+    ml.get_key(LLM_KV_HASH_LAYER_COUNT,                     hparams.dsv4_hash_layer_count, false);
 
     hparams.n_embd_out_impl = hparams.dsv4_hc_mult * hparams.n_embd;
 
@@ -59,6 +59,31 @@ void llama_model_deepseek4::load_arch_hparams(llama_model_loader & ml) {
     }
     GGML_ASSERT(n_compress_ratios <= LLAMA_MAX_LAYERS);
     ml.get_arr(LLM_KV_ATTENTION_COMPRESS_RATIOS, hparams.dsv4_compress_ratios);
+
+    std::vector<uint32_t> kv_src_ids;
+    std::vector<uint32_t> idx_src_ids;
+    ml.get_arr(LLM_KV_ATTENTION_KV_SOURCE_LAYERS,           kv_src_ids,                          false);
+    ml.get_arr(LLM_KV_ATTENTION_INDEX_SOURCE_LAYERS,        idx_src_ids,                         false);
+    ml.get_key(LLM_KV_ATTENTION_CANDIDATE_SOURCE_LAYER,     hparams.dsv4_candidate_source_layer, false);
+
+    for (uint32_t il : kv_src_ids) {
+        if (il < LLAMA_MAX_LAYERS) hparams.dsv4_kv_source_mask.set(il);
+    }
+    for (uint32_t il : idx_src_ids) {
+        if (il < LLAMA_MAX_LAYERS) hparams.dsv4_index_source_mask.set(il);
+    }
+
+    if (hparams.is_dsv41_flash()) {
+        if (hparams.dsv4_kv_source_mask.none() && hparams.n_layer() == 40) {
+            for (uint32_t il : { 2u, 8u, 14u, 20u }) hparams.dsv4_kv_source_mask.set(il);
+        }
+        if (hparams.dsv4_index_source_mask.none() && hparams.n_layer() == 40) {
+            for (uint32_t il : { 2u, 8u, 14u, 20u, 24u, 28u, 32u, 36u }) hparams.dsv4_index_source_mask.set(il);
+        }
+        if (hparams.dsv4_candidate_source_layer < 0 && hparams.n_layer() == 40) {
+            hparams.dsv4_candidate_source_layer = 20;
+        }
+    }
 
     ml.get_key(LLM_KV_EXPERT_GATING_FUNC, hparams.expert_gating_func);
     if (hparams.expert_gating_func != LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS) {
@@ -130,7 +155,7 @@ void llama_model_deepseek4::load_arch_tensors(llama_model_loader & ml) {
         layer.hc_ffn_scale  = create_tensor(tn(LLM_TENSOR_HC_FFN_SCALE,  "weight", i), {3}, flags);
 
         const int64_t ratio = hparams.dsv4_compress_ratios[i];
-        if (ratio != 0) {
+        if (ratio == 4 || ratio == 128) {
             const int64_t coff = ratio == 4 ? 2 : 1;
 
             layer.attn_comp_wkv   = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WKV,   "weight", i), {n_embd, coff * n_embd_head}, flags);
@@ -148,9 +173,28 @@ void llama_model_deepseek4::load_arch_tensors(llama_model_loader & ml) {
                 layer.indexer_comp_wgate = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_WGATE, "weight", i), {n_embd, 2 * n_embd_indexer}, flags);
                 layer.indexer_comp_ape   = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_APE,   "weight", i), {2 * n_embd_indexer, ratio}, flags);
                 layer.indexer_comp_norm  = create_tensor(tn(LLM_TENSOR_INDEXER_COMPRESSOR_NORM,  "weight", i), {n_embd_indexer}, flags);
-            } else if (ratio != 128) {
-                throw std::runtime_error("DeepSeek-V4 loader only supports compression ratios 0, 4, and 128");
             }
+        } else if (ratio == 2 || ratio == 1) {
+            const bool is_kv_src  = hparams.dsv41_is_kv_source((uint32_t) i);
+            const bool is_idx_src = hparams.dsv41_is_index_source((uint32_t) i);
+            if (is_kv_src) {
+                layer.attn_comp_wkv = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WKV, "weight", i), {n_embd, n_embd_head}, flags);
+                if (ratio == 2) {
+                    layer.attn_comp_wgate = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_WGATE, "weight", i), {n_embd, n_embd_head}, flags);
+                }
+                layer.attn_comp_norm = create_tensor(tn(LLM_TENSOR_ATTN_COMPRESSOR_NORM, "weight", i), {n_embd_head}, flags);
+            }
+            if (is_idx_src) {
+                const int64_t n_embd_indexer = hparams.indexer_head_size;
+                layer.indexer_proj     = create_tensor(tn(LLM_TENSOR_INDEXER_PROJ,     "weight", i), {n_embd, hparams.indexer_n_head}, flags);
+                layer.indexer_attn_q_b = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_Q_B, "weight", i), {q_lora_rank, hparams.indexer_n_head * n_embd_indexer}, flags);
+                if (is_kv_src) {
+                    layer.indexer_attn_k = create_tensor(tn(LLM_TENSOR_INDEXER_ATTN_K, "weight", i), {n_embd_head, n_embd_indexer}, flags);
+                    layer.indexer_k_norm = create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM, "weight", i), {n_embd_indexer}, flags);
+                }
+            }
+        } else if (ratio != 0) {
+            throw std::runtime_error("DeepSeek-V4 loader only supports compression ratios 0, 1, 2, 4, and 128");
         }
 
         layer.ffn_gate_inp = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i), {n_embd, n_expert}, flags);

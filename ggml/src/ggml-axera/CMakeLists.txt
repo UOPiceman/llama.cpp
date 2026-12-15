@@ -11,6 +11,9 @@ message(STATUS "Axera BSP: ${GGML_AXERA_BSP_DIR}")
 ggml_add_backend_library(ggml-axera
                          ggml-axera.cpp
                          core/affinity.cpp
+                         core/axcl_runtime.cpp
+                         core/comm.cpp
+                         core/multichip_sched.cpp
                          core/runtime.cpp
                          core/manifest.cpp
                          core/quant.cpp
@@ -32,6 +35,9 @@ ggml_add_backend_library(ggml-axera
                          models/qwen4exp/qwen4exp_layers.cpp
                          models/qwen4exp/qwen4exp_state.cpp
                          models/minicpm5_moe/minicpm5_moe.cpp
+                         models/deepseek_v4_1_flash/dsv41_plan.cpp
+                         models/deepseek_v4_1_flash/dsv41_engine.cpp
+                         models/deepseek_v4_1_flash/dsv41_flash.cpp
                          models/qwen35_fused/qwen35_fused.cpp
                          models/qwen35_whole/qwen35_whole.cpp
                          models/minicpm_ocr/minicpm_ocr_vit_full.cpp
@@ -57,6 +63,6 @@ ggml_add_backend_library(ggml-axera
                         )
 
 target_include_directories(ggml-axera PRIVATE ${AXERA_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../../../vendor)
-target_link_libraries(ggml-axera PRIVATE ${AXERA_ENGINE_LIB} ${AXERA_INTERPRETER_LIB} ${AXERA_SYS_LIB})
+target_link_libraries(ggml-axera PRIVATE ${AXERA_ENGINE_LIB} ${AXERA_INTERPRETER_LIB} ${AXERA_SYS_LIB} ${CMAKE_DL_LIBS})
 # the BSP libraries depend on further board libraries (/opt/lib) that are only resolved at run time
 target_link_options(ggml-axera PUBLIC -Wl,--allow-shlib-undefined)

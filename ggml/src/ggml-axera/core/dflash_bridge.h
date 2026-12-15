@@ -74,6 +74,10 @@ bool    dflash_bridge_greedy_draft();
 void    dflash_bridge_publish_draft_ids(const int32_t * ids, int32_t n);
 int32_t dflash_bridge_take_draft_ids(int32_t * ids, int32_t max_n);
 
+// DSpark speculative helper: truncate a draft block [anchor, d1..d_{B-1}] at the first position
+// whose prefix confidence falls below `threshold` (returns accepted draft count in [0, n_draft]).
+int32_t dspark_truncate_by_confidence(const float * conf, int32_t n_draft, float threshold);
+
 // Reset all bridge state (for unit tests).
 void dflash_bridge_reset_for_test();
 

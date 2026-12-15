@@ -340,6 +340,14 @@ int32_t dflash_bridge_take_draft_ids(int32_t * ids, int32_t max_n) {
     return n;
 }
 
+int32_t dspark_truncate_by_confidence(const float * conf, int32_t n_draft, float threshold) {
+    int32_t keep = 0;
+    while (keep < n_draft && conf[keep] >= threshold) {
+        ++keep;
+    }
+    return keep;
+}
+
 void dflash_bridge_reset_for_test() {
     auto & s = state();
     std::lock_guard<std::mutex> lk(s.mu);

@@ -869,6 +869,16 @@ static std::unique_ptr<manifest> load_manifest(const std::string & dir) {
     m->context = j.at("context").get<int64_t>();
     m->cores   = j.at("cores").get<int>();
     m->phases  = j.value("phases", 4);
+    if (j.contains("multichip")) {
+        const auto & mcj = j.at("multichip");
+        m->mc.world      = mcj.value("world", 1);
+        m->mc.tp         = mcj.value("tp", 1);
+        m->mc.ep         = mcj.value("ep", 1);
+        m->mc.comm_mode  = mcj.value("comm", std::string(m->mc.world > 1 ? "inproc" : "none"));
+        if (mcj.contains("rank_dirs")) {
+            m->mc.rank_dirs = mcj.at("rank_dirs").get<std::vector<std::string>>();
+        }
+    }
     for (const auto & [kind, ps] : j.at("params").items()) {
         for (const auto & [name, p] : ps.items()) {
             param_desc d;

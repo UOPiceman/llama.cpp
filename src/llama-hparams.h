@@ -322,7 +322,7 @@ struct llama_hparams {
     // Shared indexers reuse top-k from previous full layer
     std::array<uint32_t, LLAMA_MAX_LAYERS> is_indexer_full_impl;
 
-    // DeepSeek-V4
+    // DeepSeek-V4 / V4.1-Flash
     uint32_t dsv4_o_group_count        = 0;
     uint32_t dsv4_o_lora_rank          = 0;
     uint32_t dsv4_hc_mult              = 0;
@@ -331,6 +331,29 @@ struct llama_hparams {
     float    dsv4_compress_rope_base   = 0.0f;
     float    dsv4_hc_eps               = 0.0f;
     std::array<uint32_t, LLAMA_MAX_LAYERS> dsv4_compress_ratios;
+    std::bitset<LLAMA_MAX_LAYERS> dsv4_kv_source_mask;
+    std::bitset<LLAMA_MAX_LAYERS> dsv4_index_source_mask;
+    int32_t                       dsv4_candidate_source_layer = -1;
+
+    bool is_dsv41_flash() const {
+        if (dsv4_kv_source_mask.any() || dsv4_index_source_mask.any()) {
+            return true;
+        }
+        for (uint32_t il = 0; il < n_layer_all && il < LLAMA_MAX_LAYERS; ++il) {
+            if (dsv4_compress_ratios[il] == 1 || dsv4_compress_ratios[il] == 2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool dsv41_is_kv_source(uint32_t il) const {
+        return il < LLAMA_MAX_LAYERS && dsv4_kv_source_mask.test(il);
+    }
+
+    bool dsv41_is_index_source(uint32_t il) const {
+        return il < LLAMA_MAX_LAYERS && dsv4_index_source_mask.test(il);
+    }
 
     // 0 = full rank (DeepSeek-V4)
     uint32_t hc_low_rank = 0;

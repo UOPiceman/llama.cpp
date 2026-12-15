@@ -335,7 +335,26 @@ void llama_model_saver::add_kv_from_model() {
     add_kv(LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS, hparams.dsv4_hc_sinkhorn_iters);
     add_kv(LLM_KV_HYPER_CONNECTION_EPSILON,             hparams.dsv4_hc_eps);
     add_kv(LLM_KV_HYPER_CONNECTION_MAGNITUDE,           hparams.hc_magnitude);
-    add_kv(LLM_KV_HASH_LAYER_COUNT,                     hparams.dsv4_hash_layer_count);
+    if (hparams.dsv4_hash_layer_count > 0) {
+        add_kv(LLM_KV_HASH_LAYER_COUNT,                 hparams.dsv4_hash_layer_count);
+    }
+    if (hparams.dsv4_kv_source_mask.any()) {
+        std::vector<uint32_t> ids;
+        for (uint32_t il = 0; il < hparams.n_layer_all && il < LLAMA_MAX_LAYERS; ++il) {
+            if (hparams.dsv4_kv_source_mask.test(il)) ids.push_back(il);
+        }
+        add_kv(LLM_KV_ATTENTION_KV_SOURCE_LAYERS, ids);
+    }
+    if (hparams.dsv4_index_source_mask.any()) {
+        std::vector<uint32_t> ids;
+        for (uint32_t il = 0; il < hparams.n_layer_all && il < LLAMA_MAX_LAYERS; ++il) {
+            if (hparams.dsv4_index_source_mask.test(il)) ids.push_back(il);
+        }
+        add_kv(LLM_KV_ATTENTION_INDEX_SOURCE_LAYERS, ids);
+    }
+    if (hparams.dsv4_candidate_source_layer >= 0) {
+        add_kv(LLM_KV_ATTENTION_CANDIDATE_SOURCE_LAYER, (uint32_t) hparams.dsv4_candidate_source_layer);
+    }
     add_kv(LLM_KV_HYPER_CONNECTION_LOW_RANK,             hparams.hc_low_rank);
 
     // the PLE group only means anything whole: write all of it or none
