@@ -289,6 +289,29 @@ static int axera_file_fd(const std::string & path) {
 // tensor until the load's pages are released (axera_flush_file_pages). AXERA_PAGE_IN=0 turns it off.
 static std::set<std::pair<int, off_t>> g_paged_in;
 
+bool axera_tensor_file_range(const ggml_tensor * t, int * out_fd, off_t * out_off) {
+    if (!t || !t->data || !out_fd || !out_off) {
+        return false;
+    }
+    const ggml_tensor * s = t->view_src ? t->view_src : t;
+    if (!s->buffer || strcmp(ggml_backend_buffer_name(s->buffer), GGML_AXERA_NAME "_Mapped") != 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_file_mappings_mu);
+    const uintptr_t            a = (uintptr_t) t->data;
+    const axera_file_mapping * m = axera_find_file_mapping(a);
+    if (!m || a >= m->end) {
+        return false;
+    }
+    const int fd = axera_file_fd(m->path);
+    if (fd < 0) {
+        return false;
+    }
+    *out_fd  = fd;
+    *out_off = m->off + (off_t) (a - m->start);
+    return true;
+}
+
 void axera_page_in(const ggml_tensor * t) {
     static const bool off = [] {
         const char * e = std::getenv("AXERA_PAGE_IN");

@@ -1,6 +1,7 @@
 // Axera NPU backend core: weight conversions for the kernels
 
 #include "quant.h"
+#include <unistd.h>
 
 #include "../../ggml-quants.h"
 
@@ -305,6 +306,46 @@ static inline const uint8_t * axera_weight_row_port(const ggml_tensor * w, int64
 // byte j is value j in the low nibble and value j + 8 in the high nibble. The kernels store a
 // 16-value block as eight bytes: byte t is value 2t in the low nibble and value 2t + 1 in the high
 // nibble. Copy the bytes and transpose the nibbles, without decoding the values.
+bool axera_pread_load_enabled() {
+    static const bool enabled = [] {
+        const char * e = std::getenv("GGML_AXERA_PREAD_LOAD");
+        return !e || std::atoi(e) != 0;
+    }();
+    return enabled;
+}
+
+void axera_unpack_nvfp4_row(const uint8_t * src, int64_t K, uint8_t * dq, uint8_t * ds) {
+#if defined(__aarch64__)
+    const uint8x8_t m0f = vdup_n_u8(0x0f);
+    const uint8x8_t mf0 = vdup_n_u8(0xf0);
+    for (int64_t bi = 0; bi < K / 64; ++bi) {
+        const uint8_t * blk = src + (size_t) bi * 36;
+        memcpy(ds + bi * 4, blk, 4);
+        uint8_t * o = dq + bi * 32;
+        for (int h = 0; h < 2; ++h) {
+            const uint8x8x2_t p  = vld2_u8(blk + 4 + h * 16);
+            const uint8x8_t   lo = vorr_u8(vand_u8(p.val[0], m0f), vshl_n_u8(vand_u8(p.val[1], m0f), 4));
+            const uint8x8_t   hi = vorr_u8(vshr_n_u8(p.val[0], 4), vand_u8(p.val[1], mf0));
+            const uint32x2_t  l3 = vreinterpret_u32_u8(lo);
+            const uint32x2_t  h3 = vreinterpret_u32_u8(hi);
+            vst1_u8(o + h * 16 + 0, vreinterpret_u8_u32(vzip1_u32(l3, h3)));
+            vst1_u8(o + h * 16 + 8, vreinterpret_u8_u32(vzip2_u32(l3, h3)));
+        }
+    }
+#else
+    for (int64_t g = 0; g < K / 16; ++g) {
+        const uint8_t * blk = src + (size_t) (g / 4) * 36;
+        ds[g]               = blk[g % 4];
+        const uint8_t * b   = blk + 4 + (size_t) (g % 4) * 8;
+        uint8_t *       o   = dq + g * 8;
+        for (int j = 0; j < 4; ++j) {
+            o[j]     = (uint8_t) ((b[2 * j] & 0x0f) | ((b[2 * j + 1] & 0x0f) << 4));
+            o[4 + j] = (uint8_t) ((b[2 * j] >> 4) | (b[2 * j + 1] & 0xf0));
+        }
+    }
+#endif
+}
+
 void axera_copy_nvfp4_slice(const ggml_tensor * w, int64_t r0, int64_t nr, uint8_t * q, int64_t q_row_bytes,
                             uint8_t * s, int64_t s_row_bytes, const std::vector<int64_t> * row_src,
                             const std::vector<int64_t> * blk_src) {
@@ -312,14 +353,50 @@ void axera_copy_nvfp4_slice(const ggml_tensor * w, int64_t r0, int64_t nr, uint8
     GGML_ASSERT(w->type == GGML_TYPE_NVFP4 && K % 64 == 0 && r0 >= 0 && nr >= 0 && r0 + nr <= ggml_nrows(w));
     GGML_ASSERT(q_row_bytes == K / 2 && s_row_bytes == K / 16);
     GGML_ASSERT(w->nb[1] == (size_t) K / 64 * 36);
+    int   fd   = -1;
+    off_t off0 = 0;
+    if (axera_pread_load_enabled() && !row_src && !blk_src && nr >= 256 && w->ne[2] == 1 &&
+        axera_tensor_file_range(w, &fd, &off0)) {
+        constexpr int64_t CHUNK_R = 256;
+        const int64_t     nchunks = (nr + CHUNK_R - 1) / CHUNK_R;
+        axera_host_pool().run(nchunks, [&](int64_t ci) {
+            const int64_t d0 = ci * CHUNK_R;
+            const int64_t dn = std::min(CHUNK_R, nr - d0);
+            const size_t  nb = (size_t) dn * w->nb[1];
+            thread_local std::vector<uint8_t> cbuf;
+            if (cbuf.size() < nb) {
+                cbuf.resize(nb);
+            }
+            const off_t foff = off0 + (off_t) ((size_t) (r0 + d0) * w->nb[1]);
+            size_t      got  = 0;
+            while (got < nb) {
+                const ssize_t r = pread(fd, cbuf.data() + got, nb - got, foff + (off_t) got);
+                if (r <= 0) {
+                    break;
+                }
+                got += (size_t) r;
+            }
+            const uint8_t * base = got == nb ? cbuf.data() : axera_weight_row_port(w, r0 + d0);
+            for (int64_t k = 0; k < dn; ++k) {
+                axera_unpack_nvfp4_row(base + (size_t) k * w->nb[1], K,
+                                       q + (size_t) (d0 + k) * q_row_bytes,
+                                       s + (size_t) (d0 + k) * s_row_bytes);
+            }
+        });
+        return;
+    }
     axera_host_pool().run(nr, [&](int64_t d) {
         const int64_t src_row = row_src ? (*row_src)[d] : d;
         GGML_ASSERT(src_row >= 0 && src_row < nr);
         const uint8_t * src = axera_weight_row_port(w, r0 + src_row);
         uint8_t *       dq  = q + (size_t) d * q_row_bytes;
         uint8_t *       ds  = s + (size_t) d * s_row_bytes;
+        if (!blk_src) {
+            axera_unpack_nvfp4_row(src, K, dq, ds);
+            return;
+        }
         for (int64_t g = 0; g < K / 16; ++g) {
-            const int64_t sg  = blk_src ? (*blk_src)[g] : g;
+            const int64_t sg = (*blk_src)[g];
             GGML_ASSERT(sg >= 0 && sg < K / 16);
             const uint8_t * blk = src + (size_t) (sg / 4) * 36;
             ds[g]               = blk[sg % 4];

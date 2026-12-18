@@ -34,6 +34,10 @@ float axera_quantize_nvfp4_slice_perm(const ggml_tensor * w, int64_t r0, int64_t
                                       const std::vector<int64_t> * blk_src, uint8_t * q, int64_t q_row_bytes,
                                       uint8_t * s, int64_t s_row_bytes);
 
+// one row of a GGML NVFP4 tensor -> pair-major NVFP4 codes [K / 2] and E4M3 scales [K / 16]
+void axera_unpack_nvfp4_row(const uint8_t * src, int64_t K, uint8_t * dq, uint8_t * ds);
+// GGML_AXERA_PREAD_LOAD (default 1, fallback 0): direct pread NVFP4 loading without mmap page-fault contention
+bool axera_pread_load_enabled();
 // rows of an NVFP4 GGUF tensor -> the kernels' pair-major NVFP4 layout
 void axera_copy_nvfp4_slice(const ggml_tensor * w, int64_t r0, int64_t nr, uint8_t * q, int64_t q_row_bytes,
                             uint8_t * s, int64_t s_row_bytes, const std::vector<int64_t> * row_src = nullptr,

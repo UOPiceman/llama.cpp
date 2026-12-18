@@ -62,6 +62,7 @@ void axera_drop_file_range(const struct ggml_tensor * t, size_t off, size_t byte
 void axera_flush_file_pages();
 // read a mapped tensor's file range into the page cache on the host pool, ahead of a conversion that reads it whole
 void axera_page_in(const struct ggml_tensor * t);
+bool axera_tensor_file_range(const struct ggml_tensor * t, int * out_fd, off_t * out_off);
 // drop every tensor read by a bank block when the block ends, including through an early continue
 struct axera_mapped_drop_guard {
     std::vector<const struct ggml_tensor *> & read;
