@@ -111,8 +111,11 @@ struct dsv41_mp_shm {
     vocab_shard_top1 mtp_best[DSV41_MAX_SLOTS][DSV41_MP_MAX_RANKS]      = {};
     float            mtp_commit_kv[(size_t) DSV41_DSPARK_MTP_STAGES * (size_t) DSV41_MP_MAX_SEED_ROWS * 512u] = {};
 
-    // Per-rank LM-Head Top-1 outputs & Radix KV transfer descriptors.
+    // Per-rank LM-Head Top-1 + On-Chip Top-256 outputs & Radix KV transfer descriptors.
     vocab_shard_top1 top1[DSV41_MP_MAX_RANKS][DSV41_MP_MAX_TOP1_ROWS] = {};
+    uint8_t          topk_valid[DSV41_MP_MAX_RANKS]                   = {};
+    uint16_t         topk_val[DSV41_MP_MAX_RANKS][DSV41_MP_MAX_TOP1_ROWS][DSV41_LM_TOPK_PER_RANK] = {};
+    int32_t          topk_idx[DSV41_MP_MAX_RANKS][DSV41_MP_MAX_TOP1_ROWS][DSV41_LM_TOPK_PER_RANK] = {};
     int32_t          state_src_rows[4]                                = {};
     uint64_t         state_byte_off                                   = 0;
     uint64_t         state_nbytes                                     = 0;
@@ -153,7 +156,8 @@ public:
                           const std::vector<dsv41_batched_seq_item> & items, int bucket_idx, int context_len,
                           bool in_graph_comm, bool run_tails, bool use_carry_pool, bool want_top1,
                           const std::vector<dsv41_mp_seed_stage_desc> & seed_stages,
-                          std::vector<vocab_shard_top1> & out_top1, bool run_dspark_tail = true);
+                          std::vector<vocab_shard_top1> & out_top1, bool run_dspark_tail = true,
+                          std::vector<dsv41_row_topk> * out_topk = nullptr);
     bool commit_and_propose_dspark(const std::vector<dsv41_mp_commit_desc> & commits, int n_propose,
                                    const int * slot_ids, const int32_t * anchor_tokens, const int32_t * anchor_pos,
                                    const int * n_max_per_seq, int32_t * const * out_drafts, int32_t * out_n_drafts);

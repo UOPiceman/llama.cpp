@@ -216,8 +216,20 @@ int  dsv41_kv_pool_capacity(int context_len, int max_bucket, int ratio);
 bool dsv41_parse_aot_manifest_json(const std::string & json_text, int world, dsv41_aot_manifest & out);
 bool dsv41_load_aot_manifest_file(const std::string & path, int world, dsv41_aot_manifest & out);
 
+constexpr int DSV41_LM_TOPK_PER_RANK = 256;
+
+struct dsv41_row_topk {
+    bool     valid   = false;
+    int32_t  n_ranks = 0;
+    uint16_t val[4][DSV41_LM_TOPK_PER_RANK]{};
+    int32_t  idx[4][DSV41_LM_TOPK_PER_RANK]{};
+};
+
 void dsv41_write_output_logits_row(float * row_logits, int32_t vocab_size,
                                    int32_t best_id, float best_val, bool clear_background = true);
+void dsv41_write_output_logits_row_topk(float * row_logits, int32_t vocab_size,
+                                        const dsv41_row_topk & topk,
+                                        int32_t best_id, float best_val, bool clear_background = true);
 
 // Quantization & weight packing kernels (implemented in dsv41_quant.cpp).
 void dsv41_nvfp4_g16_to_mxfp4_g32(const uint8_t * packed_in, const uint8_t * scale_fp8, float scale2,

@@ -368,7 +368,8 @@ bool dsv41_mp_coordinator::run_batched_mega(int bank, const uint16_t * emb_bf16,
                                             int bucket_idx, int context_len, bool in_graph_comm,
                                             bool run_tails, bool use_carry_pool, bool want_top1,
                                             const std::vector<dsv41_mp_seed_stage_desc> & seed_stages,
-                                            std::vector<vocab_shard_top1> & out_top1, bool run_dspark_tail) {
+                                            std::vector<vocab_shard_top1> & out_top1, bool run_dspark_tail,
+                                            std::vector<dsv41_row_topk> * out_topk) {
     if (!shm_ || items.empty() || (int) items.size() > DSV41_MAX_SLOTS ||
         bucket_rows <= 0 || bucket_rows > DSV41_MP_MAX_EMB_ROWS) return false;
     if (emb_bf16) {
@@ -399,6 +400,26 @@ bool dsv41_mp_coordinator::run_batched_mega(int bank, const uint16_t * emb_bf16,
                 if (shm_->top1[r][row].val > best.val) best = shm_->top1[r][row];
             }
             out_top1[(size_t) row] = best;
+        }
+        if (out_topk) {
+            bool all_topk = (world_ > 0);
+            for (int r = 0; r < world_; ++r) {
+                if (!shm_->topk_valid[r]) { all_topk = false; break; }
+            }
+            out_topk->resize((size_t) n_rows);
+            if (all_topk) {
+                for (int row = 0; row < n_rows; ++row) {
+                    auto & dst = (*out_topk)[(size_t) row];
+                    dst.valid   = true;
+                    dst.n_ranks = world_;
+                    for (int r = 0; r < world_; ++r) {
+                        std::memcpy(dst.val[r], shm_->topk_val[r][row], sizeof(dst.val[r]));
+                        std::memcpy(dst.idx[r], shm_->topk_idx[r][row], sizeof(dst.idx[r]));
+                    }
+                }
+            } else {
+                for (int row = 0; row < n_rows; ++row) (*out_topk)[(size_t) row].valid = false;
+            }
         }
     }
     return true;
@@ -640,6 +661,12 @@ int dsv41_mp_worker_main(int argc, char ** argv) {
                     if (ok) {
                         const int n = std::min<int>((int) t1.size(), DSV41_MP_MAX_TOP1_ROWS);
                         for (int i = 0; i < n; ++i) shm->top1[rank][i] = t1[(size_t) i];
+                        if (b_rows <= DSV41_MP_MAX_TOP1_ROWS && eng.lm_head_has_topk(0, b_rows) &&
+                            eng.read_lm_head_topk_local(0, bank, b_rows, &shm->topk_val[rank][0][0], &shm->topk_idx[rank][0][0])) {
+                            shm->topk_valid[rank] = 1u;
+                        } else {
+                            shm->topk_valid[rank] = 0u;
+                        }
                     }
                 }
                 if (ok && want_st && tails && shm->n_seed_stages > 0) {

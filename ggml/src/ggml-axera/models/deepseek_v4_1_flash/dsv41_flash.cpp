@@ -80,8 +80,10 @@ struct dsv41_flash_model final : model {
     std::vector<uint16_t> host_emb_scratch;
     std::vector<uint16_t> step_emb_scratch;
     std::vector<int32_t>  out_rows_scratch;
-    std::vector<int32_t>  pub_ids_scratch;
-    std::vector<float>    pub_vals_scratch;
+    std::vector<int32_t>        pub_ids_scratch;
+    std::vector<float>          pub_vals_scratch;
+    std::vector<dsv41_row_topk> pub_topk_scratch;
+    std::vector<dsv41_row_topk> mega_topk_scratch;
 
     bool enable_ngram      = true;
     bool prefill_skip_tail = true;
@@ -491,7 +493,7 @@ struct dsv41_flash_model final : model {
         if (!engine.run_batched_mega_mp(DSV41_SHARED_BANK, staged_emb ? step_emb_scratch.data() : nullptr,
                                         bucket_rows, b_items, bucket_idx, context_len,
                                         in_graph_comm, run_tails, /*use_carry_pool=*/true,
-                                        need_logits && run_tails, s_descs, mega_top1, want_dspark)) {
+                                        need_logits && run_tails, s_descs, mega_top1, want_dspark, &mega_topk_scratch)) {
             std::fprintf(stderr, "[dsv41] ERROR: run_batched_mega_mp failed (n_seq=%zu, T=%d, bi=%d, tails=%d)\n",
                          b_items.size(), bucket_rows, bucket_idx, run_tails ? 1 : 0);
             std::fflush(stderr);
@@ -507,6 +509,11 @@ struct dsv41_flash_model final : model {
                     const int row_in_b = std::clamp(b_items[ii].dst_row_off + (int) k, 0, bucket_rows - 1);
                     pub_ids_scratch[(size_t) oi]  = mega_top1[(size_t) row_in_b].id;
                     pub_vals_scratch[(size_t) oi] = mega_top1[(size_t) row_in_b].val;
+                    if ((size_t) row_in_b < mega_topk_scratch.size() && mega_topk_scratch[(size_t) row_in_b].valid) {
+                        pub_topk_scratch[(size_t) oi] = mega_topk_scratch[(size_t) row_in_b];
+                    } else {
+                        pub_topk_scratch[(size_t) oi].valid = false;
+                    }
                     pub_filled                    = true;
                 }
             }
@@ -583,8 +590,14 @@ struct dsv41_flash_model final : model {
         (void) argmax_publish(pub_ids_scratch.data(), pub_vals_scratch.data(), n_pub, logits->data, row_bytes);
         for (int oi = 0; oi < n_pub && oi < (int) logits->ne[1]; ++oi) {
             float * dst_row = reinterpret_cast<float *>(static_cast<char *>(logits->data) + (size_t) oi * row_bytes);
-            dsv41_write_output_logits_row(dst_row, vocab, pub_ids_scratch[(size_t) oi],
-                                          pub_vals_scratch[(size_t) oi], /*clear_background=*/true);
+            if ((size_t) oi < pub_topk_scratch.size() && pub_topk_scratch[(size_t) oi].valid) {
+                dsv41_write_output_logits_row_topk(dst_row, vocab, pub_topk_scratch[(size_t) oi],
+                                                   pub_ids_scratch[(size_t) oi], pub_vals_scratch[(size_t) oi],
+                                                   /*clear_background=*/true);
+            } else {
+                dsv41_write_output_logits_row(dst_row, vocab, pub_ids_scratch[(size_t) oi],
+                                              pub_vals_scratch[(size_t) oi], /*clear_background=*/true);
+            }
         }
     }
 
@@ -620,6 +633,8 @@ struct dsv41_flash_model final : model {
         const int n_pub = (int) out_rows_scratch.size();
         pub_ids_scratch.assign((size_t) n_pub, 0);
         pub_vals_scratch.assign((size_t) n_pub, -1e30f);
+        pub_topk_scratch.resize((size_t) n_pub);
+        for (int oi = 0; oi < n_pub; ++oi) pub_topk_scratch[(size_t) oi].valid = false;
         std::vector<int> row_to_oi((size_t) n_tok, -1);
         for (int oi = 0; oi < n_pub; ++oi) {
             if (out_rows_scratch[(size_t) oi] >= 0 && out_rows_scratch[(size_t) oi] < n_tok) {

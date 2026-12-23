@@ -84,6 +84,8 @@ struct dsv41_rank_buffers {
     int                            last_dspark_rows = 0;
     mc_buffer                      lm_max_val;    // [rows, 4] fp32
     mc_buffer                      lm_argmax;     // [rows, 4] i32
+    mc_buffer                      lm_topk_val;   // [rows, 256] bf16 (on-chip Top-256)
+    mc_buffer                      lm_topk_idx;   // [rows, 256] i32
     std::array<mc_buffer, 3>       verify_carry{};
     mc_buffer                      meta_slab;     // packed 256B-aligned per-step metadata (1 H2D/step)
     mc_buffer                      init_branch;   // constant L00 zero branch
@@ -315,6 +317,9 @@ class dsv41_rank_engine {
     vocab_shard_top1 read_lm_head_top1_bank(int rank, int bank, int rows, int row);
     bool             read_lm_head_top1_all_rows(int bank, int rows, multichip_scheduler & sched,
                                                 std::vector<vocab_shard_top1> & out_top1);
+    bool             lm_head_has_topk(int rank, int rows) const;
+    bool             read_lm_head_topk_local(int rank, int bank, int rows,
+                                             uint16_t * dst_val_bf16, int32_t * dst_idx_i32);
 
     bool batched_attn_ready(int bucket_idx) const;
     bool batched_attn_carry_ready(int bucket_idx) const;
@@ -383,7 +388,8 @@ class dsv41_rank_engine {
                              bool                                          want_top1,
                              const std::vector<dsv41_mp_seed_stage_desc> & seed_stages,
                              std::vector<vocab_shard_top1> &               out_top1,
-                             bool                                          run_dspark_tail = true);
+                             bool                                          run_dspark_tail = true,
+                             std::vector<dsv41_row_topk> *                 out_topk        = nullptr);
     bool commit_and_propose_dspark_mp(const std::vector<dsv41_mp_commit_desc> & commits,
                                       int                                       n_propose,
                                       const int *                               slot_ids,

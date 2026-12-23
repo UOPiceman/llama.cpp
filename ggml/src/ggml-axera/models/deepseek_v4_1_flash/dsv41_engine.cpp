@@ -451,7 +451,9 @@ void dsv41_rank_engine::release() {
             rt_.free(b.init_comb); rt_.free(b.init_post); rt_.free(b.init_pre); rt_.free(b.init_branch);
             rt_.free(b.meta_slab);
             for (int fi = 2; fi >= 0; --fi) rt_.free(b.verify_carry[(size_t) fi]);
-            rt_.free(b.lm_argmax); rt_.free(b.lm_max_val);
+            rt_.free(b.lm_topk_idx); rt_.free(b.lm_topk_val);
+            rt_.free(b.lm_topk_idx); rt_.free(b.lm_topk_val);
+        rt_.free(b.lm_argmax); rt_.free(b.lm_max_val);
             rt_.free(b.dspark_mtp_kv); rt_.free(b.dspark_seed); rt_.free(b.dspark_taps);
             rt_.free(b.valid_mask); rt_.free(b.blocks); rt_.free(b.selected);
             for (int ri = 2; ri >= 0; --ri) {
@@ -705,6 +707,8 @@ void dsv41_rank_engine::ensure_buffers_for_bank(int bank, int rows) {
         b.dspark_mtp_kv = rt_.alloc(r, (size_t) DSV41_DSPARK_MTP_STAGES * (size_t) tap_rows * 512u * sizeof(uint16_t));
         b.lm_max_val  = rt_.alloc(r, (size_t) rows * 4u * sizeof(float));
         b.lm_argmax   = rt_.alloc(r, (size_t) rows * 4u * sizeof(int32_t));
+        b.lm_topk_val = rt_.alloc(r, (size_t) rows * (size_t) DSV41_LM_TOPK_PER_RANK * sizeof(uint16_t));
+        b.lm_topk_idx = rt_.alloc(r, (size_t) rows * (size_t) DSV41_LM_TOPK_PER_RANK * sizeof(int32_t));
         if (s == DSV41_SHARED_BANK) {
             for (int fi = 0; fi < 3; ++fi) b.verify_carry[(size_t) fi] = rt_.alloc(r, (size_t) rows * DSV41_CARRY_ROW_BYTES);
             const auto ml_cap = dsv41_meta_slab_layout::make(rows);
@@ -1006,6 +1010,42 @@ vocab_shard_top1 dsv41_rank_engine::read_lm_head_top1_bank(int rank, int bank, i
         if (vals[c] > best.val) { best.val = vals[c]; best.id = ids[c]; }
     }
     return best;
+}
+
+static bool dsv41_lm_topk_env_enabled() {
+    static const bool en = [] {
+        const char * e = std::getenv("GGML_AXERA_DSV41_LM_TOP256");
+        return !e || e[0] != '0';
+    }();
+    return en;
+}
+
+bool dsv41_rank_engine::lm_head_has_topk(int rank, int rows) const {
+    if (!ready_ || !dsv41_lm_topk_env_enabled() || rows <= 0) return false;
+    const int r = std::clamp(rank, 0, std::max(0, cfg_.world - 1));
+    const mc_kernel_handle * lm = resolve_bucket_lm_head(r, rows);
+    if (!lm) lm = resolved_[(size_t) r].lm_head_fused;
+    if (!lm) return false;
+    bool has_v = false, has_i = false;
+    for (const auto & on : lm->output_names) {
+        if (on == "local_topk_val") has_v = true;
+        if (on == "local_topk_idx") has_i = true;
+    }
+    return has_v && has_i;
+}
+
+bool dsv41_rank_engine::read_lm_head_topk_local(int rank, int bank, int rows,
+                                                uint16_t * dst_val_bf16, int32_t * dst_idx_i32) {
+    if (!ready_ || rows <= 0 || !dst_val_bf16 || !dst_idx_i32) return false;
+    const int bidx = std::clamp(bank, 0, DSV41_SHARED_BANK);
+    const int r    = std::clamp(rank, 0, std::max(0, cfg_.world - 1));
+    ensure_buffers_for_bank(bidx, rows);
+    auto & b = bufs_[(size_t) bidx][(size_t) r];
+    if (!b.lm_topk_val.ptr || !b.lm_topk_idx.ptr) return false;
+    const size_t n = (size_t) rows * (size_t) DSV41_LM_TOPK_PER_RANK;
+    rt_.bind_thread(r);
+    return rt_.memcpy_d2h(r, dst_val_bf16, b.lm_topk_val.ptr, n * sizeof(uint16_t), false) &&
+           rt_.memcpy_d2h(r, dst_idx_i32,  b.lm_topk_idx.ptr, n * sizeof(int32_t),  false);
 }
 
 bool dsv41_rank_engine::read_lm_head_top1_all_rows(int bank, int rows, multichip_scheduler & sched,
@@ -1776,10 +1816,14 @@ bool dsv41_rank_engine::build_batched_exec_plan(int bucket_idx, bool enable_dspa
                     if (wb.ptr) in_lm[wn] = { wb.ptr, wb.bytes };
                 }
             }
-            const std::map<std::string, mc_io_tensor> out_lm = {
+            std::map<std::string, mc_io_tensor> out_lm = {
                 { "local_argmax",  { b.lm_argmax.ptr, (size_t) rows * 4u * sizeof(int32_t) } },
                 { "local_max_val", { b.lm_max_val.ptr, (size_t) rows * 4u * sizeof(float) } },
             };
+            if (b.lm_topk_val.ptr && b.lm_topk_idx.ptr) {
+                out_lm["local_topk_val"] = { b.lm_topk_val.ptr, (size_t) rows * (size_t) DSV41_LM_TOPK_PER_RANK * sizeof(uint16_t) };
+                out_lm["local_topk_idx"] = { b.lm_topk_idx.ptr, (size_t) rows * (size_t) DSV41_LM_TOPK_PER_RANK * sizeof(int32_t) };
+            }
             dsv41_kernel_call tc_lm;
             if (!dsv41_bind_named_io(*lm, in_lm, out_lm, tc_lm, 0)) {
                 if (rt_.kind() == mc_backend_kind::AXCL) return false;
@@ -2502,11 +2546,12 @@ bool dsv41_rank_engine::run_batched_mega_mp(int                                 
                                             bool                                          want_top1,
                                             const std::vector<dsv41_mp_seed_stage_desc> & seed_stages,
                                             std::vector<vocab_shard_top1> &               out_top1,
-                                            bool                                          run_dspark_tail) {
+                                            bool                                          run_dspark_tail,
+                                            std::vector<dsv41_row_topk> *                 out_topk) {
     if (!mp_active()) return false;
     return mp_->run_batched_mega(bank, emb_bf16, bucket_rows, items, bucket_idx, context_len,
                                  in_graph_comm, run_tails, use_carry_pool, want_top1, seed_stages,
-                                 out_top1, run_dspark_tail);
+                                 out_top1, run_dspark_tail, out_topk);
 }
 
 

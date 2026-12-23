@@ -1033,5 +1033,33 @@ void dsv41_write_output_logits_row(float * row_logits,
     }
 }
 
+void dsv41_write_output_logits_row_topk(float *                row_logits,
+                                        int32_t                vocab_size,
+                                        const dsv41_row_topk & topk,
+                                        int32_t                best_id,
+                                        float                  best_val,
+                                        bool                   clear_background) {
+    if (!row_logits || vocab_size <= 0) return;
+    if (clear_background) {
+        std::fill(row_logits, row_logits + vocab_size, -1e9f);
+    }
+    if (topk.valid) {
+        const int nr = std::clamp(topk.n_ranks, 0, 4);
+        for (int r = 0; r < nr; ++r) {
+            for (int k = 0; k < DSV41_LM_TOPK_PER_RANK; ++k) {
+                const int32_t gid = topk.idx[r][k];
+                if (gid < 0 || gid >= vocab_size) continue;
+                const uint32_t bits = static_cast<uint32_t>(topk.val[r][k]) << 16;
+                float v = 0.0f;
+                std::memcpy(&v, &bits, sizeof(float));
+                if (std::isfinite(v)) row_logits[gid] = v;
+            }
+        }
+    }
+    if (best_id >= 0 && best_id < vocab_size && std::isfinite(best_val)) {
+        row_logits[best_id] = best_val;
+    }
+}
+
 
 }  // namespace axera
