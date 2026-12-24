@@ -51,16 +51,21 @@ void mtmd_image_preproc_out::append(const clip_hparams & hparams, clip_image_f32
     entries.push_back(std::move(img));
 }
 
-void mtmd_image_preproc_out::append_overview(const clip_hparams & hparams, const clip_image_u8 & img, bool normalized) {
+void mtmd_image_preproc_out::append_overview(const clip_hparams & hparams, const clip_image_u8 & img, bool normalized, bool raw_u8) {
     const int64_t t0 = ggml_time_us();
-    overview.from_u8(img);
+    if (raw_u8) {
+        overview.from_u8_raw(img);
+    } else {
+        overview.from_u8(img);
+    }
     const int64_t t1 = ggml_time_us();
-    if (normalized) {
+    if (normalized && !raw_u8) {
         overview.normalize(hparams.image_mean, hparams.image_std);
     }
     if (mtmd_image_prof_on()) {
-        fprintf(stderr, "mtmd image prof: append overview %dx%d from_u8 %.3f ms normalize %.3f ms\n",
-                img.get_size().width, img.get_size().height, (t1 - t0) / 1e3, (ggml_time_us() - t1) / 1e3);
+        fprintf(stderr, "mtmd image prof: append overview %dx%d %s %.3f ms normalize %.3f ms\n",
+                img.get_size().width, img.get_size().height, raw_u8 ? "raw_u8" : "from_u8",
+                (t1 - t0) / 1e3, raw_u8 ? 0.0 : (ggml_time_us() - t1) / 1e3);
     }
 }
 
@@ -1484,11 +1489,11 @@ mtmd_image_preproc_out mtmd_image_preprocessor_deepseekocr::preprocess(const cli
                     RESIZE_ALGO_BICUBIC,
                     PAD_NEAREST,
                     hparams.image_pad_color);
-    output.append_overview(hparams, padded, true);
+    output.append_overview(hparams, padded, true, raw_u8);
     output.overview.add_viewsep = true;
 
     // if this condition doesn't hold, the output is overview only, no tiles
-    if (img_size.width > tile_size || img_size.height > tile_size) {
+    if (max_tiles > 0 && (img_size.width > tile_size || img_size.height > tile_size)) {
         const float           aspect_ratio  = static_cast<float>(img_size.width) / img_size.height;
         const auto            target_ratios = get_target_ratios();
         const clip_image_size grid =

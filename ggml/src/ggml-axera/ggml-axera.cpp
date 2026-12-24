@@ -24,7 +24,13 @@ static thread_local std::vector<ggml_axera_raw_frame> g_raw_frames;
 
 bool ggml_backend_axera_vit_raw_u8(void) {
     const axera::manifest * m = axera::kernels();
-    if (!m || !m->has("vit")) {
+    if (!m) {
+        return false;
+    }
+    if (m->has("vit.sam_patch")) {
+        return true;
+    }
+    if (!m->has("vit")) {
         return false;
     }
     const axera::kernel & k = m->get("vit");
@@ -917,12 +923,15 @@ static void ggml_backend_axera_sched_whole_graph_lanes(const struct ggml_cgraph 
     memset(node_host, 0, (size_t) g->n_nodes * sizeof(int));
     memset(leaf_host, 0, (size_t) g->n_leafs * sizeof(int));
     const axera::manifest * m = axera::kernels();
-    if (!m || !axera::model_caps_of(*m).sched_io_only || !axera::scheduler_llm_graph(g)) {
+    const bool is_llm      = axera::scheduler_llm_graph(g);
+    const bool vit_io_only = m && m->model == "unlimited_svg" && !is_llm;
+    if (!m || !axera::model_caps_of(*m).sched_io_only || (!is_llm && !vit_io_only)) {
         return;
     }
     const int io = GGML_TENSOR_FLAG_INPUT | GGML_TENSOR_FLAG_OUTPUT;
     for (int i = 0; i < g->n_nodes; ++i) {
-        node_host[i] = (g->nodes[i]->flags & io) == 0;
+        const bool is_vit_out = vit_io_only && i + 1 == g->n_nodes;
+        node_host[i] = !is_vit_out && (g->nodes[i]->flags & io) == 0;
     }
     for (int i = 0; i < g->n_leafs; ++i) {
         leaf_host[i] = (g->leafs[i]->flags & io) == 0;

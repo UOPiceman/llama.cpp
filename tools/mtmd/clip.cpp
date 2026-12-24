@@ -217,6 +217,12 @@ struct clip_ctx {
     int           gen_code_top_k = 0;
     float         gen_code_top_p = 0.0f;
 
+    // fixed-geometry cached graph for DeepSeek-OCR / Unlimited-SVG (same 2048x2048 graph every call)
+    ggml_cgraph * fixed_img_graph = nullptr;
+    int           fixed_img_nx    = 0;
+    int           fixed_img_ny    = 0;
+    int           fixed_img_batch = 0;
+
     bool debug_output_embeddings = false;
 
     // for measuring memory usage
@@ -2183,7 +2189,9 @@ struct clip_model_loader {
                 case PROJECTOR_TYPE_DEEPSEEKOCR2:
                     {
                         hparams.patch_size = 16;
-                        hparams.image_size = 1024;
+                        if (hparams.image_size < 1024) {
+                            hparams.image_size = 1024;
+                        }
                         hparams.warmup_image_size = 1024;
                         hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
                         hparams.image_pad_color = {127, 127, 127};
@@ -5052,12 +5060,18 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
     // build the inference graph (a Qwen3-TTS code generation step: the previous step's, if it is one with the same
     // parameters, still allocated)
     const bool gen_code = ctx->proj_type() == PROJECTOR_TYPE_QWEN3TTS_GEN && params->gen_process == CLIP_GEN_PROCESS_GEN_CODE;
+    const bool fixed_dsocr = ctx->proj_type() == PROJECTOR_TYPE_DEEPSEEKOCR && n_batch_cur == 1;
+    const int  cur_nx = imgs.entries[0].nx();
+    const int  cur_ny = imgs.entries[0].ny();
     ggml_cgraph * gf = nullptr;
     int64_t t_build0 = 0, t_build1 = 0, t_alloc1 = 0, t_input0 = 0, t_input1 = 0, t_compute1 = 0, t_out1 = 0;
     if (gen_code && ctx->gen_code_graph && ctx->gen_code_top_k == params->top_k && ctx->gen_code_top_p == params->top_p) {
         gf = ctx->gen_code_graph;
+    } else if (fixed_dsocr && ctx->fixed_img_graph && ctx->fixed_img_nx == cur_nx && ctx->fixed_img_ny == cur_ny && ctx->fixed_img_batch == n_batch_cur) {
+        gf = ctx->fixed_img_graph;
     } else {
         ctx->gen_code_graph = nullptr;
+        ctx->fixed_img_graph = nullptr;
         ggml_backend_sched_reset(ctx->sched.get());
         t_build0 = clip_prof_us();
         gf = clip_get_graph_builder(ctx, imgs, params)->build();
@@ -5071,6 +5085,11 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
             ctx->gen_code_graph = gf;
             ctx->gen_code_top_k = params->top_k;
             ctx->gen_code_top_p = params->top_p;
+        } else if (fixed_dsocr) {
+            ctx->fixed_img_graph = gf;
+            ctx->fixed_img_nx    = cur_nx;
+            ctx->fixed_img_ny    = cur_ny;
+            ctx->fixed_img_batch = n_batch_cur;
         }
     }
     t_input0 = clip_prof_us();

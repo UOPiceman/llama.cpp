@@ -220,6 +220,7 @@ constexpr adapter_row adapters[] = {
     { "hy_mt2",         make_moe_gqa,        nullptr,                   true,  true,  false, false },
     { "q3vl30",         make_moe_gqa,        make_q3vl30_vit_full,      true,  true,  false, false },
     { "babelfish",      make_moe_gqa,        nullptr,                   true,  true,  false, false },
+    { "unlimited_svg",  make_unlimited_svg,  make_unlimited_svg_vit,    true,  true,  true,  true  },
     { "qwen3_omni_moe", make_moe_gqa,        make_q3vl30_vit_full,      true,  true,  false, false },
     { "lightnav",       make_lightnav,      make_lightnav_vit_full,    true,  true,  false, false },
     { "qwen306b",       make_qwen3vl4b,     nullptr,                   true,  true,  false, false },
@@ -265,7 +266,7 @@ static std::shared_ptr<model> make_model_of(const manifest & m) {
     }
     auto c    = std::make_shared<composite>();
     c->llm    = llm;
-    c->vit    = vision1 ? row.vit(m) : vision ? make_qwen35_vit(m) : nullptr;
+    c->vit    = (m.model == "unlimited_svg" && vision) ? row.vit(m) : vision1 ? row.vit(m) : vision ? make_qwen35_vit(m) : nullptr;
     c->audio  = audio ? make_qwen3_asr(m) : nullptr;
     c->gen    = gen ? make_qwen3_tts(m) : nullptr;
     c->dflash = dflash ? make_dflash(m) : nullptr;
@@ -308,6 +309,7 @@ bool kq_mask_check() {
 }
 
 bool mmproj_host_weights(const manifest & m) {
+    if (m.model == "unlimited_svg") return true;
     bool whole = false, other = false;
     for (const auto & [role, k] : m.kernels) {
         whole = whole || role == "vit";

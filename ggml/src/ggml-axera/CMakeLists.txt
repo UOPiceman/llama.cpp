@@ -52,6 +52,8 @@ ggml_add_backend_library(ggml-axera
                          models/qwen35_moe_sgl/qwen35_moe_sgl.cpp
                          models/dflash/dflash.cpp
                          models/moe_gqa/moe_gqa.cpp
+                         models/unlimited_svg/unlimited_svg.cpp
+                         models/unlimited_svg/unlimited_svg_vit.cpp
                          models/qwen3/qwen3.cpp
                          models/llama_dense/llama_dense.cpp
                          models/qwen3_asr/qwen3_asr.cpp

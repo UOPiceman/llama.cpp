@@ -1569,6 +1569,9 @@ static int process_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch
                     cb,
                     &cb_data
                 );
+                if (res == LLAMA_DECODE_RET_SEQ_MISS) {
+                    return LLAMA_DECODE_RET_SEQ_MISS;
+                }
                 if (res != 0) {
                     SLT_ERR(slot, "failed to decode mtmd chunk, idx = %zu, res = %d\n", idx, res);
                     return -1;
@@ -5454,6 +5457,19 @@ private:
                             res = process_mtmd_chunk(slot, slot.mbatch, cur_token_idx, n_tokens_out);
                         });
 
+                        if (res == LLAMA_DECODE_RET_SEQ_MISS) {
+                            SLT_WRN(slot, "%s", "the model lost the sequence state for this mtmd chunk; clearing the slot cache and replaying the prompt\n");
+                            slot.prompt_clear();
+                            slot.state          = SLOT_STATE_STARTED;
+                            slot.i_batch        = -1;
+                            slot.has_next_token = true;
+                            slot.stats          = {};
+                            slot.spec_draft.clear();
+                            slot.spec_draft_q.clear();
+                            slot.spec_i_batch.clear();
+                            slot.spec_prompt.clear();
+                            break;
+                        }
                         if (res != 0) {
                             SLT_ERR(slot, "failed to process mtmd chunk, res = %d\n", res);
                             send_error(slot, "failed to process mtmd chunk", ERROR_TYPE_INVALID_REQUEST);

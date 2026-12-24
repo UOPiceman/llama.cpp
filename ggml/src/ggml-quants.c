@@ -440,6 +440,30 @@ void quantize_row_mxfp8_ref(const float * GGML_RESTRICT x, block_mxfp8 * GGML_RE
     }
 }
 
+void quantize_row_nvfp8_ref(const float * GGML_RESTRICT x, block_nvfp8 * GGML_RESTRICT y, int64_t k) {
+    static const int qk = QK_NVFP8;
+
+    assert(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        float amax = 0.0f;
+        for (int j = 0; j < qk; j++) {
+            amax = fmaxf(amax, fabsf(x[i*qk + j]));
+        }
+        float s_raw = fmaxf(amax / 448.0f, ldexpf(1.0f, -9));
+        if (s_raw > 448.0f) s_raw = 448.0f;
+        const uint8_t d_byte = ggml_fp32_to_e4m3(s_raw);
+        y[i].d = d_byte;
+        const float d = ggml_e4m3_to_fp32(d_byte);
+        const float inv = d > 0.0f ? (1.0f / d) : 0.0f;
+        for (int j = 0; j < qk; j++) {
+            y[i].qs[j] = ggml_fp32_to_e4m3(x[i*qk + j] * inv);
+        }
+    }
+}
+
 void dequantize_row_q1_0(const block_q1_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK1_0;
 
@@ -644,6 +668,21 @@ void dequantize_row_mxfp8(const block_mxfp8 * GGML_RESTRICT x, float * GGML_REST
 
     for (int i = 0; i < nb; i++) {
         const float d = GGML_E8M0_TO_FP32(x[i].e);
+        for (int j = 0; j < qk; j++) {
+            y[i*qk + j] = ggml_e4m3_to_fp32(x[i].qs[j]) * d;
+        }
+    }
+}
+
+void dequantize_row_nvfp8(const block_nvfp8 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    static const int qk = QK_NVFP8;
+
+    assert(k % qk == 0);
+
+    const int nb = k / qk;
+
+    for (int i = 0; i < nb; i++) {
+        const float d = ggml_e4m3_to_fp32(x[i].d);
         for (int j = 0; j < qk; j++) {
             y[i*qk + j] = ggml_e4m3_to_fp32(x[i].qs[j]) * d;
         }
@@ -5581,6 +5620,12 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_MXFP8:
             {
                 // E8M0 scales are uint8_t except 0xFF (NaN); E4M3 bytes are unchecked.
+                GGML_UNUSED(data);
+                GGML_UNUSED(nb);
+            } break;
+        case GGML_TYPE_NVFP8:
+            {
+                // E4M3FN scales and elements are uint8_t
                 GGML_UNUSED(data);
                 GGML_UNUSED(nb);
             } break;

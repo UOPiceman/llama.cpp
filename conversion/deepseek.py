@@ -20,7 +20,8 @@ from .qwen import QwenModel
 @ModelBase.register("DeepseekOCRForCausalLM")
 @ModelBase.example("deepseek-ai/DeepSeek-OCR")
 class DeepseekOCRVisionModel(MmprojModel):
-    # HF dynamic_preprocess() max_num, which differs per model
+    # HF dynamic_preprocess() min/max tile counts, which differ per model
+    preproc_min_tiles = 2
     preproc_max_tiles = 9
 
     def __init__(self, *args, **kwargs):
@@ -47,7 +48,7 @@ class DeepseekOCRVisionModel(MmprojModel):
         # @bluebread: there's no window_size in config but just add it here anyway
         self.gguf_writer.add_vision_window_size(self.hparams.get("window_size", 14))
 
-        self.gguf_writer.add_vision_preproc_min_tiles(2)
+        self.gguf_writer.add_vision_preproc_min_tiles(self.preproc_min_tiles)
         self.gguf_writer.add_vision_preproc_max_tiles(self.preproc_max_tiles)
 
         # SAM configuration
@@ -104,6 +105,19 @@ class DeepseekOCRVisionModel(MmprojModel):
 @ModelBase.example("baidu/Unlimited-OCR")
 class UnlimitedOCRVisionModel(DeepseekOCRVisionModel):
     preproc_max_tiles = 32
+
+
+@ModelBase.register("UnlimitedSVGForCausalLM")
+@ModelBase.example("baidu/Unlimited-SVG")
+class UnlimitedSVGVisionModel(DeepseekOCRVisionModel):
+    preproc_min_tiles = 0
+    preproc_max_tiles = 0
+
+    def get_vision_config(self) -> dict[str, Any]:
+        vision_config = super().get_vision_config()
+        # Unlimited-SVG uses 2048x2048 global view without tiling (crop_mode=False)
+        vision_config["image_size"] = 2048
+        return vision_config
 
 
 @ModelBase.register("DeepseekOCR2ForCausalLM")
@@ -227,6 +241,7 @@ class DeepseekModel(TextModel):
     "DeepseekV3ForCausalLM",
     "DeepseekOCRForCausalLM",
     "UnlimitedOCRForCausalLM",
+    "UnlimitedSVGForCausalLM",
     "KimiVLForConditionalGeneration",
     "KimiK25ForConditionalGeneration",
     "YoutuForCausalLM",
@@ -247,7 +262,7 @@ class DeepseekV2Model(TextModel):
         self.origin_hf_arch = hparams.get('architectures', [None])[0]
 
         # special handling for Deepseek OCR
-        if self.origin_hf_arch in ("DeepseekOCRForCausalLM", "DeepseekOCR2ForCausalLM", "UnlimitedOCRForCausalLM"):
+        if self.origin_hf_arch in ("DeepseekOCRForCausalLM", "DeepseekOCR2ForCausalLM", "UnlimitedOCRForCausalLM", "UnlimitedSVGForCausalLM"):
             self.model_arch = gguf.MODEL_ARCH.DEEPSEEK2OCR
             self.gguf_writer.arch = gguf.MODEL_ARCH_NAMES[self.model_arch]
             self.gguf_writer.add_architecture()
@@ -371,7 +386,10 @@ class DeepseekV2Model(TextModel):
         if (norm_topk_prob := hparams.get("norm_topk_prob")) is not None and norm_topk_prob:
             self.gguf_writer.add_expert_weights_norm(norm_topk_prob)
 
-        self.gguf_writer.add_rope_dimension_count(hparams["qk_rope_head_dim"])
+        rope_dim = hparams["qk_rope_head_dim"]
+        if is_ocr and not rope_dim:
+            rope_dim = hparams["hidden_size"] // hparams["num_attention_heads"]
+        self.gguf_writer.add_rope_dimension_count(rope_dim)
 
         # Unlimited-OCR sliding window; written for metadata, the decoder ignores it (full MHA)
         if is_ocr:
